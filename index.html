@@ -1,1 +1,242 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>English Question Bank</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --ng: #ef4444;
+      --border: #334155;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    .app { max-width: 820px; margin: 0 auto; }
+    .bar {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      margin-bottom: 16px;
+    }
+    select, button, input {
+      background: var(--panel); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 12px; font-size: 15px;
+    }
+    button { cursor: pointer; }
+    button.primary { background: var(--accent); color: #0f172a; font-weight: 700; border: none; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 14px; padding: 22px;
+    }
+    .meta { display: flex; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 13px; margin-bottom: 12px; }
+    .prompt { font-size: 19px; line-height: 1.6; margin-bottom: 18px; }
+    .choices { display: grid; gap: 10px; margin-bottom: 16px; }
+    .choice {
+      text-align: left; width: 100%;
+      background: #0f172a; border: 1px solid var(--border);
+    }
+    .choice.selected { border-color: var(--accent); outline: 2px solid var(--accent); }
+    .feedback {
+      margin-top: 16px; padding: 14px; border-radius: 10px;
+      background: #0f172a; border-left: 4px solid var(--muted);
+    }
+    .feedback.ok { border-left-color: var(--ok); }
+    .feedback.ng { border-left-color: var(--ng); }
+    .nav { display: flex; justify-content: space-between; margin-top: 18px; gap: 10px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="bar">
+      <select id="blockSelect"></select>
+      <span id="statusText" style="color:var(--muted);font-size:14px;"></span>
+    </div>
+    <div class="card" id="card">読み込み中...</div>
+  </div>
 
+  <script>
+    window.QUESTION_BANK = window.QUESTION_BANK || [];
+    const STORAGE_KEY = "english_bank_progress_v1";
+    const progress = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+
+    // 存在するものだけ順番に読み込む（./ と ./data/ の両方に対応）
+    const BLOCK_COUNT = 25;
+    const candidates = [];
+    for (let i = 1; i <= BLOCK_COUNT; i++) {
+      const name = `english-${String(i).padStart(3, "0")}.js`;
+      candidates.push(`./${name}`, `./data/${name}`);
+    }
+
+    function loadScriptsSequential(list, idx = 0) {
+      if (idx >= list.length) return Promise.resolve();
+      return new Promise((resolve) => {
+        const s = document.createElement("script");
+        s.src = list[idx];
+        s.onload = () => resolve();
+        s.onerror = () => resolve(); // 未作成ブロックはスキップ
+        document.head.appendChild(s);
+      }).then(() => loadScriptsSequential(list, idx + 1));
+    }
+
+    function normalize(str) {
+      return String(str || "")
+        .trim()
+        .toLowerCase()
+        .replace(/[.!?]+$/g, "")
+        .replace(/\s+/g, " ");
+    }
+
+    let currentBlock = 1;
+    let currentIndex = 0;
+    let selectedChoice = "";
+    let lastResult = null;
+
+    function getBlockQuestions(block) {
+      return window.QUESTION_BANK.filter((q) => Number(q.block) === Number(block));
+    }
+
+    function initUI() {
+      const blocks = [...new Set(window.QUESTION_BANK.map((q) => Number(q.block)))].sort((a, b) => a - b);
+      const select = document.getElementById("blockSelect");
+      select.innerHTML = "";
+
+      if (!blocks.length) {
+        document.getElementById("card").innerHTML = "問題ファイル（english-001.js など）が見つかりません。";
+        return;
+      }
+
+      blocks.forEach((b) => {
+        const opt = document.createElement("option");
+        opt.value = b;
+        opt.textContent = `Block ${b}`;
+        select.appendChild(opt);
+      });
+
+      currentBlock = blocks[0];
+      select.value = currentBlock;
+      select.onchange = () => {
+        currentBlock = Number(select.value);
+        currentIndex = 0;
+        selectedChoice = "";
+        lastResult = null;
+        render();
+      };
+      render();
+    }
+
+    function render() {
+      const list = getBlockQuestions(currentBlock);
+      const q = list[currentIndex];
+      const solvedCount = list.filter((item) => progress[item.id] === true).length;
+      document.getElementById("statusText").textContent =
+        `全体: ${window.QUESTION_BANK.length}問 / このブロック正解: ${solvedCount}/${list.length}`;
+
+      if (!q) return;
+
+      let inputHtml = "";
+      if (q.type === "choice") {
+        inputHtml = `<div class="choices">${(q.choices || [])
+          .map((c) => {
+            const active = selectedChoice === c ? "selected" : "";
+            return `<button class="choice ${active}" data-val="${escapeHtml(c)}">${escapeHtml(c)}</button>`;
+          })
+          .join("")}</div>`;
+      } else {
+        inputHtml = `<input id="fillInput" type="text" placeholder="解答を入力" style="width:100%;margin-bottom:14px;" value="${escapeHtml(selectedChoice)}" />`;
+      }
+
+      let fbHtml = "";
+      if (lastResult) {
+        fbHtml = `
+          <div class="feedback ${lastResult.ok ? "ok" : "ng"}">
+            <strong>${lastResult.ok ? "正解！" : "不正解"}</strong>（正答: ${escapeHtml(q.answer)}）
+            <div style="margin-top:6px;">${escapeHtml(q.explanation || "")}</div>
+          </div>`;
+      }
+
+      document.getElementById("card").innerHTML = `
+        <div class="meta">
+          <span>${q.id}</span>
+          <span>${escapeHtml(q.unit || "")}</span>
+          <span>${escapeHtml(q.level || "")}</span>
+          <span>${progress[q.id] ? "✓ 済" : "未定着"}</span>
+        </div>
+        <div class="prompt">${escapeHtml(q.prompt)}</div>
+        ${inputHtml}
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <button class="primary" id="checkBtn">判定する</button>
+          <button id="hintBtn">ヒント</button>
+        </div>
+        <div id="hintBox" style="display:none;margin-top:10px;color:var(--muted);">${escapeHtml(q.hint || "")}</div>
+        ${fbHtml}
+        <div class="nav">
+          <button id="prevBtn" ${currentIndex === 0 ? "disabled" : ""}>前へ</button>
+          <button id="nextBtn" ${currentIndex >= list.length - 1 ? "disabled" : ""}>次へ</button>
+        </div>
+      `;
+
+      document.querySelectorAll(".choice").forEach((btn) => {
+        btn.onclick = () => {
+          selectedChoice = btn.dataset.val;
+          render();
+        };
+      });
+
+      const fillEl = document.getElementById("fillInput");
+      if (fillEl) {
+        fillEl.oninput = (e) => { selectedChoice = e.target.value; };
+      }
+
+      document.getElementById("hintBtn").onclick = () => {
+        const hb = document.getElementById("hintBox");
+        hb.style.display = hb.style.display === "none" ? "block" : "none";
+      };
+
+      document.getElementById("checkBtn").onclick = () => {
+        const userAns = fillEl ? fillEl.value : selectedChoice;
+        const accepted = [q.answer, ...(q.acceptedAnswers || [])].map(normalize);
+        const ok = accepted.includes(normalize(userAns));
+        progress[q.id] = ok;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
+        lastResult = { ok };
+        render();
+      };
+
+      document.getElementById("prevBtn").onclick = () => {
+        currentIndex = Math.max(0, currentIndex - 1);
+        selectedChoice = "";
+        lastResult = null;
+        render();
+      };
+
+      document.getElementById("nextBtn").onclick = () => {
+        currentIndex = Math.min(list.length - 1, currentIndex + 1);
+        selectedChoice = "";
+        lastResult = null;
+        render();
+      };
+    }
+
+    function escapeHtml(s) {
+      return String(s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    loadScriptsSequential(candidates).then(initUI);
+  </script>
+</body>
+</html>
